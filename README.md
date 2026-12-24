@@ -109,6 +109,32 @@ pyclishot -o windows.png \
 
 `@before.ansi` is a saved output: the command before it is drawn with what the file holds, and does not run. More in the documentation: [several windows in one picture](https://www.pyclishot.wiki/the-commands/several-windows), [draw an output you saved](https://www.pyclishot.wiki/the-commands/saved-output).
 
+### The output of a command that you pipe
+
+```bash
+ls --color=always | pyclishot
+nmap -sV 10.0.0.5 | pyclishot -c "nmap -sV 10.0.0.5" @-
+```
+
+With no command, `pyclishot` draws what is piped to it, and the output is still printed in your terminal while it comes. A pipe does not tell which command writes in it: your shell has to. In zsh, add these lines to `~/.zshrc`:
+
+```zsh
+autoload -Uz add-zsh-hook
+pyclishot_line() {
+    export PYCLISHOT_LINE=$1
+    # a program leaves out its colors in a pipe: ask for them, for the lines that end in "| pyclishot" only
+    if [[ $1 =~ '\|&?[[:space:]]*pyclishot' && -z $FORCE_COLOR ]]; then
+        export FORCE_COLOR=1 CLICOLOR_FORCE=1
+        pyclishot_colors=1
+    fi
+}
+pyclishot_done() { [[ -n $pyclishot_colors ]] && unset FORCE_COLOR CLICOLOR_FORCE pyclishot_colors }
+add-zsh-hook preexec pyclishot_line
+add-zsh-hook precmd pyclishot_done
+```
+
+Each line that you type is then given to the programs that it starts, in `PYCLISHOT_LINE`, and `pyclishot` draws what the line holds before its last `| pyclishot`, as the command. For such a line only, they also set `FORCE_COLOR` and `CLICOLOR_FORCE`, which many programs obey: the command keeps its colors in the pipe. Without these lines the output is drawn alone, with no prompt. Write `@-` after a command to give the command yourself: it is drawn with what is piped as its output. A program that writes to a pipe often leaves out its colors, and does not know the width of the window: ask it for them, with `--color=always` for example, or let `pyclishot` run the command.
+
 ## Documentation
 
 [pyclishot.wiki](https://www.pyclishot.wiki) has a page for each of these:
@@ -134,7 +160,8 @@ The files of all the pictures of this page are in [`examples/`](https://github.c
 
 | Option | Effect |
 | --- | --- |
-| `-o FILE`, `--out FILE` | The PNG to write. An SVG with the same name is written next to it. If `FILE` ends in `.svg`, only the SVG is written. |
+| `-o FILE`, `--out FILE` | The PNG to write. An SVG with the same name is written next to it. If `FILE` ends in `.svg`, only the SVG is written. Without this option, the picture is written in the current folder as `pyclishot-DATE-TIME.png`, `pyclishot-20260131-142500.png` for example, unless `--clipboard` takes it. |
+| `-c`, `--clipboard` | Put the PNG in the clipboard: paste it in a post, a chat or a report. No file is written, unless `-o` names one. It needs `wl-copy` in a Wayland session or `xclip` in an X11 one: without them, and on macOS and Windows, `pyclishot` says so and draws nothing. |
 | `-f FILE`, `--file FILE` | Read the commands from `FILE`, one per line, as if each line were given in quotes on the command line. A line may be the `@FILE` of the command above it. Blank lines and lines that start with `#` are skipped. Repeat the option to read several files. In a picture of several windows, the commands of `FILE` go in the window of the `-t` before it. Not with commands on the command line for the same window. |
 | `-t TITLE`, `--title TITLE` | The window title. The part after ` - ` (a dash between two spaces) is shown in cyan. By default the title is the first command, in one color, cut short when the title bar has no room for all of it. With the theme of another terminal, it is the title that this terminal gives its window. Give `-t` again to open another window under the first one, in the same picture: it has that title and shows the commands that follow it. |
 | `-H TEXT`, `--highlight TEXT` | Show `TEXT` in cyan where a command contains it: the name of an image or of a host, for example. Only the lines of the commands change, not what they print. Repeat the option to give several texts. Write a text that starts with a dash as `--highlight=--rm`. |

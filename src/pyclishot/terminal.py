@@ -86,7 +86,8 @@ class Prompt(NamedTuple):
 
 # A command, what it showed, when it was run, the git branch on which it was run, and the prompt that a shell drew for it: a block
 # that does not tell when was run now, one that tells no branch shows none, and one that has no prompt of a shell has the one of the theme.
-Block = tuple[str, str] | tuple[str, str, datetime] | tuple[str, str, datetime, str] | tuple[str, str, datetime, str, Prompt | None]
+Command = str | None  # None for an output that has no command to draw before it: no prompt is drawn for it
+Block = tuple[Command, str] | tuple[Command, str, datetime] | tuple[Command, str, datetime, str] | tuple[Command, str, datetime, str, Prompt | None]
 
 
 def number(text: str) -> int:
@@ -778,6 +779,8 @@ def window(
 ) -> list[Line]:
     """All the lines of the window: for each (command, raw output) block the prompt with the command, then the output.
 
+    A block whose command is None has no prompt: its output is drawn alone.
+
     A block may tell, as a third value, when its command was run: a prompt that writes the date and the time writes these ones,
     and the ones of now for a block that does not tell. A fourth value is the name of the git branch on which the command was
     run: the prompt of this block shows it, and a block that has none shows no branch. A fifth value is the prompt that a shell
@@ -824,8 +827,10 @@ def windows(
     links = [link for link in LINKS if contrast(theme.shade(link[1]), theme.window) >= READABLE]
     now = datetime.now().astimezone()  # one time for all the blocks that do not tell when their command was run
 
-    def rows(width: int, command: str, when: datetime | None, branch: str, shell: Prompt | None) -> tuple[list[Line], bool]:
+    def rows(width: int, command: str | None, when: datetime | None, branch: str, shell: Prompt | None) -> tuple[list[Line], bool]:
         """The lines of the prompt of a block with its command, on a screen that wide, and whether the command had no room on its line."""
+        if command is None:
+            return [], False
         if shell:
             return shell_rows(shell, command, highlights, width, theme.style)
         return prompt_rows(command, highlights, width, theme.style, when or now, branch)

@@ -1967,6 +1967,100 @@ def test_errors_are_reported_without_a_traceback_and_before_anything_runs(tmp_pa
     assert not (tmp_path / "x.svg").exists() or (tmp_path / "x.svg").read_text(encoding="utf-8").startswith("<svg")
 
 
+@pytest.mark.parametrize("options", [[], ["--light"]])
+def test_what_is_piped_with_no_command_is_still_shown_and_is_drawn_alone_with_no_prompt(tmp_path, options):
+    words = [sys.executable, "-m", "pyclishot", "-o", "shot.png", *options]
+    env = {**os.environ, "PYCLISHOT_LINE": "make all"}  # the line of whoever started the pipe, a script for example: not the one of this pipe
+    done = subprocess.run(words, input=b"\x1b[32mfirst\x1b[0m\nsecond\n", cwd=tmp_path, capture_output=True, check=False, env=env)
+    assert done.returncode == 0 and done.stderr == b""
+    assert done.stdout.startswith(b"\x1b[32mfirst\x1b[0m\nsecond\n")  # as the command printed it, colors included
+    assert shown(tmp_path / "shot.svg") == ["", "first", "second"]  # no title and no prompt: nothing tells the command
+    with Image.open(tmp_path / "shot.png") as png:
+        assert close_to(png.getpixel((png.width // 2, png.height // 2)), "#ffffff" if options else DARK.window)
+
+
+@pytest.mark.parametrize("bar", ["|", "|&"])
+def test_the_command_before_the_pipe_is_drawn_when_a_hook_of_the_shell_tells_the_line(tmp_path, bar):
+    # the last pipe to pyclishot ends the command: one that is piped to another program before it is drawn whole
+    env = {**os.environ, "PYCLISHOT_LINE": f"nmap -sV host | grep open {bar} pyclishot -o shot.svg"}
+    words = [sys.executable, "-m", "pyclishot", "-o", "shot.svg"]
+    done = subprocess.run(words, input=b"22/tcp open ssh\n", cwd=tmp_path, capture_output=True, check=False, env=env)
+    assert done.returncode == 0 and done.stdout.startswith(b"22/tcp open ssh\n")
+    assert shown(tmp_path / "shot.svg") == ["nmap -sV host | grep open", "❯ nmap -sV host | grep open", "22/tcp open ssh"]
+
+
+def test_a_dash_in_the_place_of_a_saved_output_draws_what_is_piped_under_its_command(tmp_path):
+    words = [sys.executable, "-m", "pyclishot", "-o", "shot.svg", "nmap -sV host", "@-"]
+    done = subprocess.run(words, input=b"22/tcp open ssh\n", cwd=tmp_path, capture_output=True, check=False)
+    assert done.returncode == 0 and done.stdout.startswith(b"22/tcp open ssh\n")
+    assert shown(tmp_path / "shot.svg") == ["nmap -sV host", "❯ nmap -sV host", "22/tcp open ssh"]
+
+
+def test_with_nothing_piped_and_no_command_nothing_is_drawn(tmp_path):
+    done = subprocess.run([sys.executable, "-m", "pyclishot", "-o", "shot.png"], input=b"", cwd=tmp_path, capture_output=True, check=False)
+    assert done.returncode == 2 and b"or pipe the output of a command to pyclishot" in done.stderr and not list(tmp_path.iterdir())
+
+
+def test_without_a_name_the_picture_is_written_in_a_file_named_after_the_time(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("SOURCE_DATE_EPOCH", A_DATE)
+    (tmp_path / "saved.txt").write_text("saved\n")
+    main(["cmd", "@saved.txt"])
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["pyclishot-33371213-133337.png", "pyclishot-33371213-133337.svg", "saved.txt"]
+    assert capsys.readouterr().out.startswith("pyclishot-33371213-133337.png ")
+
+
+@pytest.fixture
+def taker(tmp_path, monkeypatch):
+    """A Wayland desktop whose wl-copy keeps what it is given in the file "taken", and ends with the status that the file "status" holds."""
+    (tmp_path / "bin").mkdir()
+    (tmp_path / "bin/wl-copy").write_text(f'#!/bin/sh\necho "$@" > "{tmp_path}/words"\ncat > "{tmp_path}/taken"\nexit $(cat "{tmp_path}/status")\n')
+    (tmp_path / "bin/wl-copy").chmod(0o755)
+    (tmp_path / "status").write_text("0")
+    (tmp_path / "saved.txt").write_text("saved\n")
+    monkeypatch.setenv("PATH", f"{tmp_path / 'bin'}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setenv("WAYLAND_DISPLAY", "wayland-test")
+    monkeypatch.chdir(tmp_path)
+    return tmp_path
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the wl-copy of this test is written for sh")
+def test_clipboard_gives_the_png_to_the_program_of_the_desktop_and_writes_no_file(taker, capsys):
+    before = sorted(taker.iterdir())
+    main(["--clipboard", "cmd", "@saved.txt"])
+    assert (taker / "words").read_text() == "--type image/png\n"
+    with Image.open(taker / "taken") as png:
+        assert png.format == "PNG" and capsys.readouterr().out == f"clipboard {png.width}x{png.height}\n"
+    assert sorted(taker.iterdir()) == sorted([*before, taker / "words", taker / "taken"])
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the wl-copy of this test is written for sh")
+@pytest.mark.parametrize(("name", "written"), [("shot.png", ["shot.png", "shot.svg"]), ("shot.svg", ["shot.svg"])])
+def test_clipboard_with_a_name_writes_the_files_too_and_the_clipboard_has_the_png(taker, name, written):
+    main(["-c", "-o", name, "cmd", "@saved.txt"])
+    assert sorted(path.name for path in taker.glob("shot.*")) == written
+    assert (taker / "taken").read_bytes().startswith(b"\x89PNG")
+    assert name == "shot.svg" or (taker / "taken").read_bytes() == (taker / "shot.png").read_bytes()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the wl-copy of this test is written for sh")
+def test_a_program_of_the_clipboard_that_fails_is_told(taker):
+    (taker / "status").write_text("3")
+    with pytest.raises(SystemExit) as exit_info:
+        main(["-c", "cmd", "@saved.txt"])
+    assert exit_info.value.code == "pyclishot: error: wl-copy did not take the picture: it ended with status 3"
+
+
+def test_clipboard_is_refused_before_a_command_runs_where_no_program_takes_a_picture(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("WAYLAND_DISPLAY", raising=False)
+    monkeypatch.delenv("DISPLAY", raising=False)
+    with pytest.raises(SystemExit) as exit_info:
+        main(["-c", LEAVE_A_TRACE])
+    assert exit_info.value.code == "pyclishot: error: --clipboard needs wl-copy in a Wayland session, or xclip in an X11 one: none was found"
+    assert not list(tmp_path.iterdir())
+
+
 def test_help_is_printed_where_the_encoding_lacks_one_of_its_characters():
     env = {**os.environ, "PYTHONIOENCODING": "ascii"}
     done = subprocess.run([sys.executable, "-m", "pyclishot", "--help"], capture_output=True, env=env, check=False)

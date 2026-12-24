@@ -29,14 +29,21 @@ CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]")  # what a text do
 UNPRINTED = re.compile(r"[\x00-\x1f\x7f-\x9f]")  # what one line of a text does not hold: the same, and what ends a line or moves along it
 TERMINAL = "terminal"  # the theme that is the terminal of the user: the default window, with the colors of that terminal and the prompt of its shell
 DEFAULT_THEME = "mac"
+STDIN = "-"  # in the place of a saved output, what is piped to pyclishot
+LINE = "PYCLISHOT_LINE"  # the variable in which a hook of the shell tells the line that it runs: a pipe does not tell the command that writes in it
+# The programs that put a PNG given on their input in the clipboard, each with the variable that tells that its desktop is the one in use.
+# shortcut: Linux desktops only, macOS and Windows have no program that takes a picture on its input: write one way per system when it is asked for
+CLIPBOARDS = (("WAYLAND_DISPLAY", ["wl-copy", "--type", "image/png"]), ("DISPLAY", ["xclip", "-selection", "clipboard", "-t", "image/png"]))
 
-USAGE = "%(prog)s -o FILE [-t TITLE]... [-H TEXT]... [--head N] [--tail N] [--hidden N[,N...]]... [--cols N] [--scale N] [--theme NAME] [--light] [--colors terminal|FILE] [--save-colors FILE] [--git-branch] [--git-branch-custom NAME] [--no-background] [--no-topbar] [--social HANDLE] [-f FILE]... [COMMAND [@FILE]]..."
+USAGE = "%(prog)s [-o FILE] [-c] [-t TITLE]... [-H TEXT]... [--head N] [--tail N] [--hidden N[,N...]]... [--cols N] [--scale N] [--theme NAME] [--light] [--colors terminal|FILE] [--save-colors FILE] [--git-branch] [--git-branch-custom NAME] [--no-background] [--no-topbar] [--social HANDLE] [-f FILE]... [COMMAND [@FILE|@-]]..."
 EXAMPLES = """\
 examples:
   pyclishot -o git.png "git log --oneline --graph -8"
   pyclishot -o scan.png -t "nmap - lab" "nmap -sV 10.0.0.5" @scan.txt
   pyclishot -o demo.png -f commands.txt
   pyclishot -o fix.png -t "before" "pytest -q" @before.txt -t "after" "pytest -q" @after.txt
+  ls --color=always | pyclishot -c
+  ls --color=always | pyclishot -o ls.png "ls" @-
 """
 
 
@@ -66,8 +73,7 @@ def numbers(value: str) -> list[int]:
     return found
 
 
-def build_parser(part: bool = False) -> argparse.ArgumentParser:
-    """The parser of the command line. With `part`, the one of a part of it, which gives the commands of one window: -o may be in another part."""
+def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="pyclishot",
         usage=USAGE,
@@ -76,7 +82,17 @@ def build_parser(part: bool = False) -> argparse.ArgumentParser:
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     p.add_argument(
-        "-o", "--out", required=not part, metavar="FILE", help="output PNG, an SVG is written next to it (with a .svg name, only the SVG is written)"
+        "-o",
+        "--out",
+        metavar="FILE",
+        help="output PNG, an SVG is written next to it (with a .svg name, only the SVG is written). "
+        "Default: pyclishot-DATE-TIME.png in the current folder, or no file at all with --clipboard",
+    )
+    p.add_argument(
+        "-c",
+        "--clipboard",
+        action="store_true",
+        help="put the PNG in the clipboard, ready to paste: no file is written unless -o names one (needs wl-copy on Wayland or xclip on X11)",
     )
     p.add_argument(
         "-f",
@@ -183,7 +199,9 @@ def build_parser(part: bool = False) -> argparse.ArgumentParser:
         nargs="*",
         metavar="COMMAND [@FILE]",
         help="a command, run by your shell and drawn with what it prints. To draw an output that you saved in a file, without running the command, "
-        'write @FILE after the command: "nmap -sV host" @scan.txt. Give at least one command, here or in the file of -f',
+        'write @FILE after the command: "nmap -sV host" @scan.txt. @- is what is piped to pyclishot: it is shown while it comes, and drawn. '
+        "With no command at all, what is piped is drawn: nmap -sV host | pyclishot. The command is drawn before it where a hook of your shell "
+        f"gives its line in {LINE} (see the README), and else the output is alone, with no prompt",
     )
     return p
 
@@ -279,6 +297,46 @@ def warn(line: str) -> None:
     except OSError:  # what could not be written is not tried again when pyclishot ends
         with open(os.devnull, "w") as nowhere:
             os.dup2(nowhere.fileno(), sys.stderr.fileno())
+
+
+def piped() -> bytes:
+    """What is piped to pyclishot, up to its end. It is shown while it comes: the command before the pipe still prints for the person who watches."""
+    data = bytearray()
+    with contextlib.suppress(OSError):  # an input that was closed when pyclishot started holds nothing
+        while chunk := os.read(0, 65536):
+            show(chunk)
+            data += chunk
+    return bytes(data)
+
+
+def typed_before_the_pipe() -> str | None:
+    """The command that is piped to pyclishot, as it was typed: what the line that the shell runs holds before its last pipe, to pyclishot.
+
+    None where no hook of the shell tells that line, or where it is not the line of this pipe: the one of a script that runs pyclishot, for example.
+    """
+    command, bar, rest = os.environ.get(LINE, "").rpartition("|")
+    return command.strip() or None if bar and rest.lstrip("&").split()[:1] == ["pyclishot"] else None
+
+
+def clipboard() -> list[str]:
+    """The words of the program that puts a PNG in the clipboard of this desktop. Stops pyclishot where there is none."""
+    for variable, words in CLIPBOARDS:
+        if os.environ.get(variable) and shutil.which(words[0]):
+            return words
+    fail("--clipboard needs wl-copy in a Wayland session, or xclip in an X11 one: none was found")
+
+
+def copy(png: bytes, words: Sequence[str]) -> None:
+    """Give the picture to the program of the clipboard."""
+    try:
+        # This program stays behind to hand the picture to whoever pastes it: with a pipe on its output, pyclishot would wait for it to end.
+        # Where the end of child processes is ignored, the system does not keep its status.
+        with handled({"SIGCHLD": signal.SIG_DFL}):
+            done = subprocess.run(words, input=png, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+    except OSError as e:
+        fail(f"cannot run {words[0]}: {e.strerror or e}")
+    if done.returncode:
+        fail(f"{words[0]} did not take the picture: it ended with status {done.returncode}")
 
 
 def record(command: str, cols: int) -> str:
@@ -377,8 +435,10 @@ def prompted(cols: int, theme: Theme) -> Prompt:
     return drawn
 
 
-def timed(command: str, output: str | None, cols: int, git: bool = False, branch: str = "") -> tuple[str, str, datetime, str]:
+def timed(command: str | None, output: str | None, cols: int, git: bool = False, branch: str = "") -> tuple[str | None, str, datetime, str]:
     """A command, what it shows in a terminal `cols` columns wide unless `output` is the saved output that stands for it, and when it was run.
+
+    The command is None for an output that is piped to pyclishot with no command to draw before it.
 
     The last value is the git branch that the prompt of this command shows: `branch`, or with `git` the one that git tells now
     for the current folder. It is empty when git does not tell the branch: a warning then says so.
@@ -494,7 +554,7 @@ def per_window(parser: argparse.ArgumentParser, words: Sequence[str], args: argp
     if len(places) != len(args.title):  # a way to write the option that is not known here
         parser.error("cannot tell where each window starts: write each title as -t TITLE")
     starts = [0, *places[1:]]
-    alone = build_parser(part=True)
+    alone = build_parser()
     return [parsed(alone, words[start:end]) for start, end in zip(starts, [*starts[1:], len(words)], strict=True)]
 
 
@@ -502,7 +562,7 @@ def draw(argv: Sequence[str] | None) -> None:
     parser = build_parser()
     words = sys.argv[1:] if argv is None else list(argv)
     args = parsed(parser, words)
-    groups: list[list[tuple[str, str | None, str]]] = []  # the blocks of each window
+    groups: list[list[tuple[str | None, str | None, str]]] = []  # the blocks of each window
     for number, part in enumerate(per_window(parser, words, args)):
         sources: list[list[tuple[str, str | None]]] = []
         for path in part.file:  # in the order of the files
@@ -526,9 +586,12 @@ def draw(argv: Sequence[str] | None) -> None:
                 "and each -t after it opens another window, with the commands that follow it"
             )
         groups.append(group)
+    nothing = "give a command, or a file of commands with -f, or pipe the output of a command to pyclishot"
+    if not any(groups):
+        if os.isatty(0):
+            parser.error(nothing)
+        groups = [[(typed_before_the_pipe(), STDIN, "")]]  # without a command, what is piped is drawn alone
     blocks = [block for group in groups for block in group]
-    if not blocks:
-        parser.error("give a command, or a file of commands with -f")
     window_of = [window for window, group in enumerate(groups) for _ in group]  # the window of each command, in the order in which they run
     hidden = {number for given in args.hidden for number in given}  # the commands that run and are not drawn, counted from 1 in that order
     if hidden and max(hidden) > len(blocks):
@@ -562,18 +625,21 @@ def draw(argv: Sequence[str] | None) -> None:
         parser.error("--git-branch and --git-branch-custom do not go together: the prompt shows the branch that git tells, or the name that you give")
     if branch is not None and (not branch.strip() or UNPRINTED.search(branch)):  # a prompt writes the name on its line, as it is
         parser.error(f"--git-branch-custom takes the name of a branch, with no control character: {branch!r}")
-    out = Path(args.out)
-    kind = out.suffix.lower()
+    # with no name for it, the picture goes to the clipboard alone when it is asked there, and else to a file named after the time
+    named = args.out or (None if args.clipboard else now().strftime("pyclishot-%Y%m%d-%H%M%S.png"))
+    out = None if named is None else Path(named)
+    kind = ".png" if out is None else out.suffix.lower()
     if kind not in (".png", ".svg"):
         parser.error(f"the output file must end in .png or .svg: {args.out}")
-    svg_path = out if kind == ".svg" else out.with_suffix(".svg")
+    svg_path = out and (out if kind == ".svg" else out.with_suffix(".svg"))
 
     # what can fail is checked before a command runs
     keep = None if args.save_colors is None else Path(args.save_colors)
-    if keep is not None and any(one_file(keep, path) for path in (svg_path, out)):  # the picture would be written over the colors
+    if keep is not None and out is not None and any(one_file(keep, path) for path in (svg_path, out)):  # the picture would be written over the colors
         parser.error(f"--save-colors {keep} is a file of the picture: give the colors a file of their own")
-    for path in dict.fromkeys([svg_path, out, *([] if keep is None else [keep])]):
+    for path in dict.fromkeys(path for path in (svg_path, out, keep) if path is not None):
         writable(path)
+    taker = clipboard() if args.clipboard else None
     now()  # a date that SOURCE_DATE_EPOCH gives and that cannot be read
     if args.git_branch:
         try:
@@ -581,11 +647,14 @@ def draw(argv: Sequence[str] | None) -> None:
         except Untold as e:
             fail(f"{e}: give the name of the branch, --git-branch-custom NAME")
     outputs: list[str | None] = []
-    for _, path, where in blocks:
+    for command, path, where in blocks:
         try:
-            outputs.append(None if path is None else saved(Path(path).read_bytes()))  # bytes: text mode would turn the carriage returns into line feeds
+            # bytes: text mode would turn the carriage returns into line feeds
+            outputs.append(None if path is None else saved(piped() if path == STDIN else Path(path).read_bytes()))
         except OSError as e:
             fail(f"{where}cannot read {path}: {e.strerror}")
+        if command is None and not outputs[-1]:  # nothing was piped: pyclishot was started alone
+            parser.error(nothing)
     # the terminal is asked for its colors before a command writes on it
     name = DEFAULT_THEME if own else args.theme
     if own and args.colors is None:  # the colors of the terminal where it gives them: the prompt of the shell is drawn without them too
@@ -615,7 +684,7 @@ def draw(argv: Sequence[str] | None) -> None:
 
     first, *others = windows(shown, args.highlight, cols, args.head, args.tail, widest, theme)
     # by default the title of the terminal that the theme looks like, or the first command that is drawn, on one line: it is cut to the width of the window
-    title = args.title[0] if args.title else theme.style.title or " ".join(shown[0][0][0].split())
+    title = args.title[0] if args.title else theme.style.title or " ".join((shown[0][0][0] or "").split())
     svg, width, height = build_svg(
         first,
         title,
@@ -626,13 +695,15 @@ def draw(argv: Sequence[str] | None) -> None:
         title_bar=args.topbar,
         below=list(zip(others, args.title[1:], strict=True)),
     )
-    try:
-        svg_path.write_text(svg, encoding="utf-8", newline="\n")
-    except OSError as e:
-        fail(f"cannot write {svg_path}: {e.strerror}")
+    if svg_path is not None:
+        try:
+            svg_path.write_text(svg, encoding="utf-8", newline="\n")
+        except OSError as e:
+            fail(f"cannot write {svg_path}: {e.strerror}")
     if kind == ".svg":
         say(str(svg_path))
-        return
+        if taker is None:
+            return
 
     size = round(width * args.scale), round(height * args.scale)
     if size[0] * size[1] > MAX_PIXELS:
@@ -641,9 +712,13 @@ def draw(argv: Sequence[str] | None) -> None:
         with handled({"SIGINT": signal.SIG_DFL}):  # the renderer does not look at what Python was told: Ctrl-C ends pyclishot at once
             png = svg_to_png(svg, args.scale)
     except ValueError as e:
-        fail(f"cannot render {svg_path}: {e}")
-    try:
-        out.write_bytes(png)
-    except OSError as e:
-        fail(f"cannot write {out}: {e.strerror}")
-    say("{} {}x{}".format(out, *png_size(png)))
+        fail(f"cannot render {svg_path or 'the picture'}: {e}")
+    if out is not None and kind == ".png":
+        try:
+            out.write_bytes(png)
+        except OSError as e:
+            fail(f"cannot write {out}: {e.strerror}")
+        say("{} {}x{}".format(out, *png_size(png)))
+    if taker is not None:
+        copy(png, taker)
+        say("clipboard {}x{}".format(*png_size(png)))
