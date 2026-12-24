@@ -123,7 +123,7 @@ eval "$(pyclishot --hook zsh)"     # in ~/.zshrc
 eval "$(pyclishot --hook bash)"    # in ~/.bashrc
 ```
 
-`pyclishot --hook zsh` prints a few lines of zsh, the hook: put them in the file yourself if you would rather not start `pyclishot` with each terminal. With the hook, each line that you type is given to the programs that it starts, in the variable `PYCLISHOT_LINE`, and `pyclishot` draws what the line holds before its last `| pyclishot`, as the command. For such a line only, the hook also sets `FORCE_COLOR` and `CLICOLOR_FORCE`, which many programs obey: the command keeps its colors in the pipe. A program that does not obey them has an option of its own, `--color=always` for example.
+`pyclishot --hook zsh` prints a few lines of zsh, the hook: put them in the file yourself if you would rather not start `pyclishot` with each terminal. With the hook, each line that you type is given to the programs that it starts, in the variable `PYCLISHOT_LINE`, and `pyclishot` draws what the line holds before its last `| pyclishot`, as the command. An alias of `pyclishot` works too, whatever its name: `alias shot="pyclishot -c"`, then `command | shot`. For such a line only, the hook also sets `FORCE_COLOR` and `CLICOLOR_FORCE`, which many programs obey: the command keeps its colors in the pipe. A program that does not obey them has an option of its own, `--color=always` for example.
 
 Without the hook, the output is drawn alone, with no prompt and without its colors. Write `@-` after a command to give the command yourself: it is drawn with what is piped as its output. In bash, the hook reads the line from the history, and it is the `DEBUG` trap of the shell: a line that the history does not keep is not seen, and another `DEBUG` trap is replaced.
 

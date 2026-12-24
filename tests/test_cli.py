@@ -2016,10 +2016,10 @@ def test_what_is_piped_with_no_command_is_still_shown_and_is_drawn_alone_with_no
         assert close_to(png.getpixel((png.width // 2, png.height // 2)), "#ffffff" if options else DARK.window)
 
 
-@pytest.mark.parametrize("bar", ["|", "|&"])
-def test_the_command_before_the_pipe_is_drawn_when_a_hook_of_the_shell_tells_the_line(tmp_path, bar):
+@pytest.mark.parametrize("piped_to", ["| pyclishot", "|& pyclishot", "| pyclishotc", "| npyclishot"])  # the last two are aliases, named after pyclishot
+def test_the_command_before_the_pipe_is_drawn_when_a_hook_of_the_shell_tells_the_line(tmp_path, piped_to):
     # the last pipe to pyclishot ends the command: one that is piped to another program before it is drawn whole
-    env = {**os.environ, "PYCLISHOT_LINE": f"nmap -sV host | grep open {bar} pyclishot -o shot.svg"}
+    env = {**os.environ, "PYCLISHOT_LINE": f"nmap -sV host | grep open {piped_to} -o shot.svg"}
     words = [sys.executable, "-m", "pyclishot", "-o", "shot.svg"]
     done = subprocess.run(words, input=b"22/tcp open ssh\n", cwd=tmp_path, capture_output=True, check=False, env=env)
     assert done.returncode == 0 and done.stdout.startswith(b"22/tcp open ssh\n")
@@ -2042,7 +2042,8 @@ def test_with_the_hook_of_a_shell_the_command_before_the_pipe_is_drawn_and_keeps
     words = ["zsh", "-i"] if name == "zsh" else ["bash", "--rcfile", ".zshrc", "-i"]
     env = {**os.environ, "PATH": f"{tmp_path / 'bin'}{os.pathsep}{os.environ['PATH']}", "ZDOTDIR": str(tmp_path), "HISTFILE": str(tmp_path / "history")}
     env.pop("FORCE_COLOR", None)
-    typed = b"tool | pyclishot -o shot.svg\ntool > after.txt\nexit\n"
+    # through an alias of any name: the shell gives the line as it was typed, and the hook knows what the alias stands for
+    typed = b"alias shot='pyclishot -o shot.svg'\ntool | shot\ntool > after.txt\nexit\n"
     subprocess.run(words, input=typed, cwd=tmp_path, env=env, capture_output=True, check=False)
     assert shown(tmp_path / "shot.svg") == ["tool", "❯ tool", "red"]
     assert f'<tspan fill="{DARK.shade(RED)}">red</tspan>' in (tmp_path / "shot.svg").read_text(encoding="utf-8")

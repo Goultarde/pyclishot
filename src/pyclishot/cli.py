@@ -39,9 +39,13 @@ HOOKS = {
     "zsh": r"""autoload -Uz add-zsh-hook
 _pyclishot_line() {
     export PYCLISHOT_LINE=$1
-    if [[ $1 =~ '\|&?[[:space:]]*pyclishot' && -z $FORCE_COLOR ]]; then
-        export FORCE_COLOR=1 CLICOLOR_FORCE=1
-        _pyclishot_colors=1
+    # $3 is the line with its aliases resolved: a pipe to an alias of pyclishot is a pipe to pyclishot, and is told as one
+    if [[ $1 == *'|'* && $3 =~ '\|[[:space:]]*[^[:space:]|]*pyclishot[^|]*$' ]]; then
+        PYCLISHOT_LINE="${1%'|'*}| pyclishot"
+        if [[ -z $FORCE_COLOR ]]; then
+            export FORCE_COLOR=1 CLICOLOR_FORCE=1
+            _pyclishot_colors=1
+        fi
     fi
 }
 _pyclishot_done() { [[ -n $_pyclishot_colors ]] && unset FORCE_COLOR CLICOLOR_FORCE _pyclishot_colors }
@@ -51,13 +55,22 @@ add-zsh-hook precmd _pyclishot_done
     "bash": r"""_pyclishot_line() {
     [[ -n $_pyclishot_seen || -n $COMP_LINE ]] && return
     _pyclishot_seen=1
-    local line
+    local line last word
     line=$(HISTTIMEFORMAT='' builtin history 1)
     [[ $line =~ ^[[:space:]]*[0-9]+\*?[[:space:]]+(.*)$ ]] && line=${BASH_REMATCH[1]}
     export PYCLISHOT_LINE=$line
-    if [[ $line =~ \|\&?[[:space:]]*pyclishot && -z $FORCE_COLOR ]]; then
-        export FORCE_COLOR=1 CLICOLOR_FORCE=1
-        _pyclishot_colors=1
+    # the name after the last pipe, with its alias resolved: a pipe to an alias of pyclishot is a pipe to pyclishot, and is told as one
+    last=${line##*'|'}
+    read -r word _ <<< "${last#&}"
+    if [[ -n $word && ${BASH_VERSINFO[0]} -ge 4 && -n ${BASH_ALIASES[$word]} ]]; then
+        read -r word _ <<< "${BASH_ALIASES[$word]}"
+    fi
+    if [[ $line == *'|'* && $word == *pyclishot* ]]; then
+        PYCLISHOT_LINE="${line%'|'*}| pyclishot"
+        if [[ -z $FORCE_COLOR ]]; then
+            export FORCE_COLOR=1 CLICOLOR_FORCE=1
+            _pyclishot_colors=1
+        fi
     fi
 }
 _pyclishot_done() {
@@ -366,9 +379,11 @@ def typed_before_the_pipe() -> str | None:
     """The command that is piped to pyclishot, as it was typed: what the line that the shell runs holds before its last pipe, to pyclishot.
 
     None where no hook of the shell tells that line, or where it is not the line of this pipe: the one of a script that runs pyclishot, for example.
+    The pipe is to pyclishot when the name after it holds pyclishot. The hook resolves the aliases of the shell, which are not known here:
+    for a pipe to an alias of pyclishot, whatever its name, it gives the line with pyclishot after its last pipe.
     """
     command, bar, rest = os.environ.get(LINE, "").rpartition("|")
-    return command.strip() or None if bar and rest.lstrip("&").split()[:1] == ["pyclishot"] else None
+    return command.strip() or None if bar and "pyclishot" in (rest.lstrip("&").split() or [""])[0] else None
 
 
 def clipboard() -> list[str]:
