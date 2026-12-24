@@ -65,7 +65,7 @@ pyclishot -o repo.png "git status --short" "git log --oneline -3"
 
 ### A light window, the window of another terminal
 
-`--light` draws the same window with dark text on white, for a page or a slide with a light background. `--theme` draws the window in other colors, or the window of another terminal with its title bar, its prompt and its colors: `mac-brown`, `dracula`, `solarized`, `kali`, `exegol`, `powershell` or `bash`.
+`--light` draws the same window with dark text on white, for a page or a slide with a light background. `--theme` draws the window in other colors, or the window of another terminal with its title bar, its prompt and its colors: `mac-brown`, `dracula`, `solarized`, `kali`, `exegol`, `nihil`, `powershell` or `bash`.
 
 ```bash
 pyclishot -o git-light.png --light "git log --oneline --graph -8"
@@ -116,24 +116,16 @@ ls --color=always | pyclishot
 nmap -sV 10.0.0.5 | pyclishot -c "nmap -sV 10.0.0.5" @-
 ```
 
-With no command, `pyclishot` draws what is piped to it, and the output is still printed in your terminal while it comes. A pipe does not tell which command writes in it: your shell has to. In zsh, add these lines to `~/.zshrc`:
+With no command, `pyclishot` draws what is piped to it, and the output is still printed in your terminal while it comes. A pipe does not tell which command writes in it, and a program that writes in a pipe leaves out its colors: your shell has to help. Add one line to its configuration file, then open a new terminal:
 
-```zsh
-autoload -Uz add-zsh-hook
-pyclishot_line() {
-    export PYCLISHOT_LINE=$1
-    # a program leaves out its colors in a pipe: ask for them, for the lines that end in "| pyclishot" only
-    if [[ $1 =~ '\|&?[[:space:]]*pyclishot' && -z $FORCE_COLOR ]]; then
-        export FORCE_COLOR=1 CLICOLOR_FORCE=1
-        pyclishot_colors=1
-    fi
-}
-pyclishot_done() { [[ -n $pyclishot_colors ]] && unset FORCE_COLOR CLICOLOR_FORCE pyclishot_colors }
-add-zsh-hook preexec pyclishot_line
-add-zsh-hook precmd pyclishot_done
+```bash
+eval "$(pyclishot --hook zsh)"     # in ~/.zshrc
+eval "$(pyclishot --hook bash)"    # in ~/.bashrc
 ```
 
-Each line that you type is then given to the programs that it starts, in `PYCLISHOT_LINE`, and `pyclishot` draws what the line holds before its last `| pyclishot`, as the command. For such a line only, they also set `FORCE_COLOR` and `CLICOLOR_FORCE`, which many programs obey: the command keeps its colors in the pipe. Without these lines the output is drawn alone, with no prompt. Write `@-` after a command to give the command yourself: it is drawn with what is piped as its output. A program that writes to a pipe often leaves out its colors, and does not know the width of the window: ask it for them, with `--color=always` for example, or let `pyclishot` run the command.
+`pyclishot --hook zsh` prints a few lines of zsh, the hook: put them in the file yourself if you would rather not start `pyclishot` with each terminal. With the hook, each line that you type is given to the programs that it starts, in the variable `PYCLISHOT_LINE`, and `pyclishot` draws what the line holds before its last `| pyclishot`, as the command. For such a line only, the hook also sets `FORCE_COLOR` and `CLICOLOR_FORCE`, which many programs obey: the command keeps its colors in the pipe. A program that does not obey them has an option of its own, `--color=always` for example.
+
+Without the hook, the output is drawn alone, with no prompt and without its colors. Write `@-` after a command to give the command yourself: it is drawn with what is piped as its output. In bash, the hook reads the line from the history, and it is the `DEBUG` trap of the shell: a line that the history does not keep is not seen, and another `DEBUG` trap is replaced.
 
 ## Documentation
 
@@ -162,6 +154,7 @@ The files of all the pictures of this page are in [`examples/`](https://github.c
 | --- | --- |
 | `-o FILE`, `--out FILE` | The PNG to write. An SVG with the same name is written next to it. If `FILE` ends in `.svg`, only the SVG is written. Without this option, the picture is written in the current folder as `pyclishot-DATE-TIME.png`, `pyclishot-20260131-142500.png` for example, unless `--clipboard` takes it. |
 | `-c`, `--clipboard` | Put the PNG in the clipboard: paste it in a post, a chat or a report. No file is written, unless `-o` names one. It needs `wl-copy` in a Wayland session or `xclip` in an X11 one: without them, and on macOS and Windows, `pyclishot` says so and draws nothing. |
+| `--hook SHELL` | Print the hook of `zsh` or of `bash` and stop: what the shell has to run so that `command \| pyclishot` draws the command too, with its colors. Add `eval "$(pyclishot --hook zsh)"` to your `~/.zshrc`, or `eval "$(pyclishot --hook bash)"` to your `~/.bashrc`. |
 | `-f FILE`, `--file FILE` | Read the commands from `FILE`, one per line, as if each line were given in quotes on the command line. A line may be the `@FILE` of the command above it. Blank lines and lines that start with `#` are skipped. Repeat the option to read several files. In a picture of several windows, the commands of `FILE` go in the window of the `-t` before it. Not with commands on the command line for the same window. |
 | `-t TITLE`, `--title TITLE` | The window title. The part after ` - ` (a dash between two spaces) is shown in cyan. By default the title is the first command, in one color, cut short when the title bar has no room for all of it. With the theme of another terminal, it is the title that this terminal gives its window. Give `-t` again to open another window under the first one, in the same picture: it has that title and shows the commands that follow it. |
 | `-H TEXT`, `--highlight TEXT` | Show `TEXT` in cyan where a command contains it: the name of an image or of a host, for example. Only the lines of the commands change, not what they print. Repeat the option to give several texts. Write a text that starts with a dash as `--highlight=--rm`. |
@@ -170,7 +163,7 @@ The files of all the pictures of this page are in [`examples/`](https://github.c
 | `--hidden N[,N...]` | Run the commands that have these numbers, but do not draw them: neither the command nor what it prints. `--hidden 2,4` hides the second command and the fourth one. The commands are counted from 1, in the order in which you give them, over all the windows. For a command that only prepares what the next one shows: a `git checkout` between two runs of the tests, for example. Repeat the option to give more numbers. |
 | `--cols N` | Fix the width of the terminal at `N` columns: the commands see it, and a longer line goes on at the start of the next one, be it a line of the output or the command itself. Without this option, the commands see 120 columns and a longer line is kept whole: the window gets wider for it, up to 210 columns. A command that is longer still is cut at the width of the output, 120 columns at least. |
 | `--scale N` | Size of the PNG. `1` is the natural size. `2`, the default, has twice as many pixels in each direction and stays sharp on high-density screens. |
-| `--theme NAME` | Draw another window in place of `mac`, the default: `mac-brown`, `dracula` or `solarized`, the same window in other colors, `exegol`, the same window with the prompt of Exegol, or the window of another terminal, `kali`, `powershell` or `bash`. The title bar with its buttons, the prompt before each command, the colors of the text and the colors of a command as it is typed are the ones of that terminal. The command still runs in your own shell. `terminal` is your own terminal: the default window with the colors of the terminal that `pyclishot` runs in, as `--colors terminal` takes them, and before each command the prompt that your shell draws, with its colors, its backgrounds and what it shows of the folder or of git. To read that prompt, `pyclishot` starts the shell that `$SHELL` names, bash, zsh or fish for example: once before the commands run, and again after each command that ran. What the shell prints when it starts is not drawn. A prompt that writes at the right end of the line keeps the window as wide as the terminal, 120 columns unless `--cols` gives another width. Where the terminal does not tell its colors, the window has the default ones, and `pyclishot` says so. The icons of a prompt are drawn with the font Symbols Nerd Font, which comes with `pyclishot`: they are the same on a machine that does not have that font. Not with `--light`, `--git-branch` or `--git-branch-custom`, and not on Windows. |
+| `--theme NAME` | Draw another window in place of `mac`, the default: `mac-brown`, `dracula` or `solarized`, the same window in other colors, `exegol`, the same window with the prompt of Exegol, `nihil`, its colors with the prompt of Nihil under the title bar of Kali, or the window of another terminal, `kali`, `powershell` or `bash`. The title bar with its buttons, the prompt before each command, the colors of the text and the colors of a command as it is typed are the ones of that terminal. The command still runs in your own shell. `terminal` is your own terminal: the default window with the colors of the terminal that `pyclishot` runs in, as `--colors terminal` takes them, and before each command the prompt that your shell draws, with its colors, its backgrounds and what it shows of the folder or of git. To read that prompt, `pyclishot` starts the shell that `$SHELL` names, bash, zsh or fish for example: once before the commands run, and again after each command that ran. What the shell prints when it starts is not drawn. A prompt that writes at the right end of the line keeps the window as wide as the terminal, 120 columns unless `--cols` gives another width. Where the terminal does not tell its colors, the window has the default ones, and `pyclishot` says so. The icons of a prompt are drawn with the font Symbols Nerd Font, which comes with `pyclishot`: they are the same on a machine that does not have that font. Not with `--light`, `--git-branch` or `--git-branch-custom`, and not on Windows. |
 | `--light` | Draw a light window: dark text on white, or on cream in `dracula` and `solarized`. Each theme has one. Not with `--colors` or `--theme terminal`: the window is then light when the background of the colors of the terminal is lighter than their text. |
 | `--colors terminal` | Draw the window with the colors of the terminal that `pyclishot` runs in, in place of the ones of the theme: the color of its text, the color of its background and its 16 colors, as you see them there. The title bar, the buttons and the prompt stay the ones of `--theme`: for the prompt of your shell too, give `--theme terminal`. Where there is no terminal, or one that does not tell its colors, `pyclishot` says so and draws nothing. |
 | `--colors FILE` | The same, with the colors that `FILE` holds: a file that `--save-colors` wrote, or one that you wrote in the same way. For a script, for CI, and for a terminal that does not tell its colors. |

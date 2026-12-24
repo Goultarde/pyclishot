@@ -493,7 +493,7 @@ def test_a_dim_color_of_a_theme_is_nearer_to_the_window_than_the_color_and_can_s
 
 
 def test_each_theme_has_a_dark_window_and_a_light_one_that_differ_by_their_colors_only():
-    assert list(THEMES) == ["mac", "mac-brown", "dracula", "solarized", "kali", "exegol", "powershell", "bash"] and THEMES["mac"] == (DARK, LIGHT)
+    assert list(THEMES) == ["mac", "mac-brown", "dracula", "solarized", "kali", "exegol", "nihil", "powershell", "bash"] and THEMES["mac"] == (DARK, LIGHT)
     for name, (dark, light) in THEMES.items():
         assert name == "solarized" or contrast("#ffffff", light.window) < 1.05  # a light window is white, or nearly: the cream of Solarized is the least white
         assert luminance(*parts(dark.window)) < 0.05 and luminance(*parts(light.window)) > 0.9

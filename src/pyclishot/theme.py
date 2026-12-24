@@ -133,6 +133,8 @@ class Style:
     title: str | None = None  # of a window that is given no title: None is the first command
     # The lines of the prompt: a command is typed after the last one. A part that is WHEN is where the prompt writes the date and the time.
     prompt: tuple[tuple[Part, ...], ...] = ((("❯ ", GREEN, True),),)
+    # How the prompt writes the date and the time: {month} is the short name of the month, {number} its number, {zone} the name of the time zone.
+    when: str = "{month} {day:02d}, {year} - {hour:02d}:{minute:02d}:{second:02d} ({zone})"
     # What the prompt shows of a git branch, when it is given one: the parts that it adds, the one that is BRANCH being the name,
     # then where they go: the number of the line of the prompt and the number of the part of that line in which they come, both
     # counted from 0, and how many characters of that part are written before them. By default the name comes first, in the bold
@@ -341,6 +343,40 @@ EXEGOL = replace(
     ),
 )
 EXEGOL_LIGHT = replace(LIGHT, canvas=("#f9fcff", "#efe7ff"), shadow="#9275fa", style=EXEGOL.style)
+
+# Nihil: the prompt of its zsh in the colors of the window of a Mac, for the same reason as Exegol, under the title bar of Kali:
+# thin buttons at its right end, and the title in its middle. The prompt writes when the command was run, in
+# red with its brackets, then root and the name of the container, which is its hostname, and the folder, /workspace, where Nihil
+# starts. zsh colors a command there as in Exegol. After the folder, the prompt shows a git branch as "git:(main)", in yellow.
+# The canvas and the glow have the amber of the documentation of Nihil, dark and light.
+NIHIL = replace(
+    DARK,
+    canvas=("#0b0906", "#1c1405"),
+    shadow="#f59e0b",
+    style=Style(
+        buttons="flat",
+        spacing=28,
+        centered=True,
+        title="root@pentest:/workspace",
+        prompt=(
+            (
+                ("[", RED, False),
+                (WHEN, RED, False),
+                ("]", RED, False),
+                (" ", None, False),
+                ("root@pentest", GREEN, True),
+                (" ", None, False),
+                ("/workspace", BLUE, False),
+                (" > ", None, False),
+            ),
+        ),
+        when="{day:02d}/{number:02d}/{year} {hour:02d}:{minute:02d}:{second:02d} {zone}",
+        branch=(((" git:(", YELLOW, False), (BRANCH, YELLOW, False), (")", YELLOW, False)), (0, 7, 0)),  # between the folder and the ">"
+        plain=(None, False),
+        typed=((NAME, (GREEN, False)), (QUOTED, (YELLOW, False))),
+    ),
+)
+NIHIL_LIGHT = replace(LIGHT, canvas=("#fffdf9", "#fdf0cf"), shadow="#f59e0b", style=NIHIL.style)
 
 # PowerShell in Windows Terminal: the Campbell color scheme on black, One Half Light on white, and the colors of PSReadLine.
 # A git branch is written as posh-git writes it, the module that shows one in this prompt: after the folder, in cyan between yellow
@@ -574,6 +610,7 @@ THEMES = {
     "solarized": (SOLARIZED, SOLARIZED_LIGHT),
     "kali": (KALI, KALI_LIGHT),
     "exegol": (EXEGOL, EXEGOL_LIGHT),
+    "nihil": (NIHIL, NIHIL_LIGHT),
     "powershell": (POWERSHELL, POWERSHELL_LIGHT),
     "bash": (BASH, BASH_LIGHT),
 }  # name: dark window, light window

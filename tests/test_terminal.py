@@ -804,7 +804,7 @@ def test_a_prompt_shows_a_git_branch_where_the_shell_of_its_theme_shows_one():
         # a block that tells no branch, or an empty one, has the prompt of the theme: nothing is left of what goes around a name
         assert shown(dark) == shown(dark, "") != shown(dark, "main")
         assert prompt_of(dark.style, MORNING) == [
-            [(dated(MORNING) if text == WHEN else text, color, bold) for text, color, bold in line] for line in dark.style.prompt
+            [(dated(MORNING, dark.style.when) if text == WHEN else text, color, bold) for text, color, bold in line] for line in dark.style.prompt
         ]
         # the place of the branch is counted from the start of the prompt: a number from its end would be read as another place
         row, part, cut = dark.style.branch[1]
@@ -813,7 +813,8 @@ def test_a_prompt_shows_a_git_branch_where_the_shell_of_its_theme_shows_one():
         plain, named = ("".join(text for line in prompt_of(dark.style, MORNING, branch) for text, _, _ in line) for branch in ("", "a-branch"))
         start = next(place for place, (one, other) in enumerate(zip(plain + "\0", named, strict=False)) if one != other)
         added = named[start : len(named) - (len(plain) - start)]
-        assert named == plain[:start] + added + plain[start:] and added.count("a-branch") == 1 and len(added) <= len("a-branch") + 4
+        assert named == plain[:start] + added + plain[start:] and added.count("a-branch") == 1
+        assert len(added) <= len("a-branch") + len(" git:()")  # what the prompt of Nihil writes around the name: no shell writes more
     # each command has its own branch, and a long name leaves less room for the command
     lines = [
         "".join(text for text, _, _ in line) for line in window([("ls", "", MORNING, "one"), ("echo " + "x" * 30, "", MORNING, "another/branch")], cols=40)
@@ -837,6 +838,7 @@ def test_a_prompt_shows_a_git_branch_where_the_shell_of_its_theme_shows_one():
 
 def test_the_date_of_a_prompt_is_written_as_a_shell_writes_it_with_the_short_name_of_the_time_zone():
     assert dated(MORNING) == "Dec 10, 2026 - 09:26:28 (CET)"
+    assert dated(MORNING, THEMES["nihil"][0].style.when) == "10/12/2026 09:26:28 CET"  # as the prompt of Nihil writes them: the month as a number
     assert dated(datetime(2027, 1, 5, 0, 0, 7, tzinfo=UTC)) == "Jan 05, 2027 - 00:00:07 (UTC)"  # two digits for the day and for the hours
     months = [dated(datetime(2026, month, 1, tzinfo=UTC))[:3] for month in range(1, 13)]
     assert months == ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]  # in English, whatever the language of the system

@@ -31,11 +31,48 @@ TERMINAL = "terminal"  # the theme that is the terminal of the user: the default
 DEFAULT_THEME = "mac"
 STDIN = "-"  # in the place of a saved output, what is piped to pyclishot
 LINE = "PYCLISHOT_LINE"  # the variable in which a hook of the shell tells the line that it runs: a pipe does not tell the command that writes in it
+# What a shell runs to give its line: before each line that is typed it puts the line in LINE and, for a line that is piped to pyclishot
+# only, asks the programs to keep their colors, which they leave out in a pipe. Once the line has run, it takes that request back.
+# zsh gives the line to a function of its own for that. bash has none: its trap runs before each command, so the line is read
+# from the history, once per line that is typed. shortcut: bash keeps one DEBUG trap, this one replaces another that is set before it.
+HOOKS = {
+    "zsh": r"""autoload -Uz add-zsh-hook
+_pyclishot_line() {
+    export PYCLISHOT_LINE=$1
+    if [[ $1 =~ '\|&?[[:space:]]*pyclishot' && -z $FORCE_COLOR ]]; then
+        export FORCE_COLOR=1 CLICOLOR_FORCE=1
+        _pyclishot_colors=1
+    fi
+}
+_pyclishot_done() { [[ -n $_pyclishot_colors ]] && unset FORCE_COLOR CLICOLOR_FORCE _pyclishot_colors }
+add-zsh-hook preexec _pyclishot_line
+add-zsh-hook precmd _pyclishot_done
+""",
+    "bash": r"""_pyclishot_line() {
+    [[ -n $_pyclishot_seen || -n $COMP_LINE ]] && return
+    _pyclishot_seen=1
+    local line
+    line=$(HISTTIMEFORMAT='' builtin history 1)
+    [[ $line =~ ^[[:space:]]*[0-9]+\*?[[:space:]]+(.*)$ ]] && line=${BASH_REMATCH[1]}
+    export PYCLISHOT_LINE=$line
+    if [[ $line =~ \|\&?[[:space:]]*pyclishot && -z $FORCE_COLOR ]]; then
+        export FORCE_COLOR=1 CLICOLOR_FORCE=1
+        _pyclishot_colors=1
+    fi
+}
+_pyclishot_done() {
+    [[ -n $_pyclishot_colors ]] && unset FORCE_COLOR CLICOLOR_FORCE _pyclishot_colors
+    unset _pyclishot_seen
+}
+trap _pyclishot_line DEBUG
+PROMPT_COMMAND="${PROMPT_COMMAND:+$PROMPT_COMMAND; }_pyclishot_done"
+""",
+}
 # The programs that put a PNG given on their input in the clipboard, each with the variable that tells that its desktop is the one in use.
 # shortcut: Linux desktops only, macOS and Windows have no program that takes a picture on its input: write one way per system when it is asked for
 CLIPBOARDS = (("WAYLAND_DISPLAY", ["wl-copy", "--type", "image/png"]), ("DISPLAY", ["xclip", "-selection", "clipboard", "-t", "image/png"]))
 
-USAGE = "%(prog)s [-o FILE] [-c] [-t TITLE]... [-H TEXT]... [--head N] [--tail N] [--hidden N[,N...]]... [--cols N] [--scale N] [--theme NAME] [--light] [--colors terminal|FILE] [--save-colors FILE] [--git-branch] [--git-branch-custom NAME] [--no-background] [--no-topbar] [--social HANDLE] [-f FILE]... [COMMAND [@FILE|@-]]..."
+USAGE = "%(prog)s [-o FILE] [-c] [--hook SHELL] [-t TITLE]... [-H TEXT]... [--head N] [--tail N] [--hidden N[,N...]]... [--cols N] [--scale N] [--theme NAME] [--light] [--colors terminal|FILE] [--save-colors FILE] [--git-branch] [--git-branch-custom NAME] [--no-background] [--no-topbar] [--social HANDLE] [-f FILE]... [COMMAND [@FILE|@-]]..."
 EXAMPLES = """\
 examples:
   pyclishot -o git.png "git log --oneline --graph -8"
@@ -73,6 +110,14 @@ def numbers(value: str) -> list[int]:
     return found
 
 
+class Hook(argparse.Action):
+    """Print the hook of a shell and stop there, as --version does with the version."""
+
+    def __call__(self, parser: argparse.ArgumentParser, namespace: argparse.Namespace, values: str, option_string: str | None = None) -> None:
+        say(HOOKS[values].rstrip("\n"))
+        parser.exit()
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="pyclishot",
@@ -93,6 +138,14 @@ def build_parser() -> argparse.ArgumentParser:
         "--clipboard",
         action="store_true",
         help="put the PNG in the clipboard, ready to paste: no file is written unless -o names one (needs wl-copy on Wayland or xclip on X11)",
+    )
+    p.add_argument(
+        "--hook",
+        action=Hook,
+        choices=list(HOOKS),
+        metavar="SHELL",
+        help=f'print what {" or ".join(HOOKS)} has to run so that "command | pyclishot" draws the command too, with its colors, and stop. '
+        'Add eval "$(pyclishot --hook zsh)" to your ~/.zshrc, or eval "$(pyclishot --hook bash)" to your ~/.bashrc',
     )
     p.add_argument(
         "-f",
@@ -201,7 +254,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="a command, run by your shell and drawn with what it prints. To draw an output that you saved in a file, without running the command, "
         'write @FILE after the command: "nmap -sV host" @scan.txt. @- is what is piped to pyclishot: it is shown while it comes, and drawn. '
         "With no command at all, what is piped is drawn: nmap -sV host | pyclishot. The command is drawn before it where a hook of your shell "
-        f"gives its line in {LINE} (see the README), and else the output is alone, with no prompt",
+        f"gives its line in {LINE} (see --hook), and else the output is alone, with no prompt",
     )
     return p
 

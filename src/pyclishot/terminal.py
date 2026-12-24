@@ -621,8 +621,10 @@ def typed(command: str) -> list[tuple[str, str | None]]:
     return parts
 
 
-def dated(when: datetime) -> str:
+def dated(when: datetime, form: str = Style.when) -> str:
     """The date and the time of `when` as the prompt of a shell writes them, with the name of the time zone: Dec 10, 2026 - 09:26:28 (CET).
+
+    `form` is how the prompt of a style writes them, when it is not this way: 10/12/2026 09:26:28 CET for the one of Nihil.
 
     A time that has no zone is one of this machine. Windows has long names only for its time zones: there the zone is written as
     its distance from UTC, +01, as a Unix system writes a zone that has no name.
@@ -633,12 +635,13 @@ def dated(when: datetime) -> str:
     if not ZONE.fullmatch(zone):
         minutes = round(when.utcoffset().total_seconds() / 60)
         zone = "{}{:02d}{}".format("-" if minutes < 0 else "+", abs(minutes) // 60, f"{abs(minutes) % 60:02d}" if minutes % 60 else "")
-    return f"{MONTHS[when.month - 1]} {when.day:02d}, {when.year} - {when.hour:02d}:{when.minute:02d}:{when.second:02d} ({zone})"
+    parts = {"month": MONTHS[when.month - 1], "number": when.month, "day": when.day, "year": when.year, "zone": zone}
+    return form.format(**parts, hour=when.hour, minute=when.minute, second=when.second)
 
 
-def stamped(line: Iterable[tuple[str, str | None, bool]], when: datetime | None) -> Line:
-    """A line of a prompt, with the date and the time of `when` where the prompt writes them: the ones of now when `when` is None."""
-    return [(dated(when or datetime.now().astimezone()) if text == WHEN else text, color, bold) for text, color, bold in line]
+def stamped(line: Iterable[tuple[str, str | None, bool]], when: datetime | None, form: str = Style.when) -> Line:
+    """A line of a prompt, with the date and the time of `when` where the prompt writes them, as `form` says: the ones of now when `when` is None."""
+    return [(dated(when or datetime.now().astimezone(), form) if text == WHEN else text, color, bold) for text, color, bold in line]
 
 
 def prompt_of(style: Style, when: datetime | None = None, branch: str = "") -> list[Line]:
@@ -647,7 +650,7 @@ def prompt_of(style: Style, when: datetime | None = None, branch: str = "") -> l
     With `branch`, the name of a git branch, the prompt shows it where the shell of `style` shows the branch of a folder.
     Without one it shows nothing of it, as that shell does in a folder that git does not follow.
     """
-    lines = [stamped(line, when) for line in style.prompt]  # before the branch is written: its name is not read as a part of the prompt
+    lines = [stamped(line, when, style.when) for line in style.prompt]  # before the branch is written: its name is not read as a part of the prompt
     if branch:
         parts, (row, part, cut) = style.branch
         around, color, bold = lines[row][part]  # the part of the prompt in which the branch comes: its text is written around the branch

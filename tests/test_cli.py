@@ -90,6 +90,7 @@ def shown(svg_path):
         ("git/git-colors", ["--colors", str(DRACULA), *GIT]),
         ("git/git-kali", ["--theme", "kali", *GIT]),
         ("git/git-exegol", ["--theme", "exegol", *GIT]),
+        ("git/git-nihil", ["--theme", "nihil", *GIT]),
         ("git/git-powershell", ["--theme", "powershell", *GIT]),
         ("git/git-bash", ["--theme", "bash", *GIT]),
         ("git/git-branch-custom", ["--git-branch-custom", "main", *GIT]),
@@ -595,6 +596,40 @@ def test_the_exegol_theme_draws_the_prompt_of_exegol_in_the_window_of_a_mac_with
         assert not any(close_to(pixel, theme.shade(other), 30) for pixel in pixels for other in colors if other != color)
 
 
+@pytest.mark.parametrize("light", [[], ["--light"]], ids=["dark", "light"])
+def test_the_nihil_theme_draws_the_prompt_of_nihil_under_the_title_bar_of_kali_with_amber_around_it(tmp_path, monkeypatch, light):
+    monkeypatch.setenv("SOURCE_DATE_EPOCH", A_DATE)
+    theme, mac = THEMES["nihil"][bool(light)], THEMES["mac"][bool(light)]
+    out = tmp_path / "shot.png"
+    main(["-o", str(out), "--theme", "nihil", *light, *GIT])
+    svg = out.with_suffix(".svg").read_text(encoding="utf-8")
+    # the title that its shell gives a terminal, then its prompt: the date and the time with the month as a number, root in the container, the folder
+    assert shown(out.with_suffix(".svg"))[:2] == ["root@pentest:/workspace", "[13/12/3337 13:33:37 UTC] root@pentest /workspace > " + COMMAND]
+    bold = ' font-weight="bold"'
+    parts = [("[13/12/3337 13:33:37 UTC]", RED, ""), ("root@pentest", GREEN, bold), ("/workspace", BLUE, ""), ("git", GREEN, "")]
+    assert all(f'<tspan fill="{theme.shade(color)}"{weight}>{text}</tspan>' in svg for text, color, weight in parts)
+    with Image.open(out) as png:
+        assert png.size == (1644, 808)  # at the default scale: the prompt and the command have room in the default window
+        rgb = png.convert("RGB")
+    # the colors of the window of a Mac under the title bar of Kali, on a canvas of another color: the amber of Nihil
+    kali = THEMES["kali"][bool(light)].style
+    assert (theme.style.buttons, theme.style.spacing, theme.style.centered) == (kali.buttons, kali.spacing, kali.centered) == ("flat", 28, True)
+    assert not any(close_to(rgb.getpixel((132 + 40 * i, 122)), color, 4) for i, color in enumerate(theme.buttons))  # no dot at the left end
+    assert close_to(rgb.getpixel((2, 2)), theme.canvas[0]) and theme.canvas != mac.canvas and theme.window == mac.window
+    red, green, blue = (int(theme.canvas[1][i : i + 2], 16) for i in (1, 3, 5))
+    assert red > green > blue and close_to(rgb.getpixel((1200, 668)), theme.window, 4)
+
+    def drawn(first, last):
+        """The pixels of the first line, from a column to another one: a column is 16.856 pixels wide, and the first one starts at 148."""
+        return [rgb.getpixel((x, y)) for x in range(round(148 + 16.856 * first), round(148 + 16.856 * last)) for y in range(204, 240)]
+
+    # the glyphs: each part of the prompt has its color, and no other one of them
+    colors = {RED: drawn(0, 25), GREEN: drawn(26, 38), BLUE: drawn(39, 49)}  # the date in its brackets, root and the container, the folder
+    for color, pixels in colors.items():
+        assert any(close_to(pixel, theme.shade(color), 30) for pixel in pixels)
+        assert not any(close_to(pixel, theme.shade(other), 30) for pixel in pixels for other in colors if other != color)
+
+
 def test_the_prompt_of_exegol_writes_the_time_of_this_machine_unless_the_environment_gives_a_date(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     for none in (None, ""):  # no variable, or an empty one
@@ -647,6 +682,7 @@ ON_MAIN = [
     ("solarized", [f"main ❯ {COMMAND}"], "main ", PURPLE, True),
     ("kali", ["┌──(kali  kali)-[~]-[main]", f"└─$ {COMMAND}"], "-[main]", YELLOW, True),
     ("exegol", [f"[Dec 13, 3337 - 13:33:37 (UTC)] exegol-pentest workspace (main) # {COMMAND}"], "(main) ", GREEN, True),
+    ("nihil", [f"[13/12/3337 13:33:37 UTC] root@pentest /workspace git:(main) > {COMMAND}"], " git:(main)", YELLOW, False),
     ("powershell", [f"PS C:\\ [main]> {COMMAND}"], " [main]", CYAN, False),
     ("bash", [f"user@ubuntu:~ (main)$ {COMMAND}"], " (main)", None, False),
 ]
@@ -672,7 +708,8 @@ def test_a_git_branch_is_written_in_the_prompt_where_the_shell_of_the_theme_show
     ]
     with Image.open(out) as png:
         # at the default scale: the prompt of exegol and its command were 7 columns wider than the default window, and are 7 more now
-        assert png.size == (1880 if name == "exegol" else 1644, 808 + 44 * (len(prompt) - 1))
+        # the one of nihil and its command are 4 columns wider than the default window, with the branch
+        assert png.size == ({"exegol": 1880, "nihil": 1830}.get(name, 1644), 808 + 44 * (len(prompt) - 1))
         rgb = png.convert("RGB")
     # the glyphs of the name are drawn in that color, at their place in the line: a column is 16.856 pixels wide, and the first one starts at 148
     column = prompt[0].index("main")
@@ -1987,6 +2024,29 @@ def test_the_command_before_the_pipe_is_drawn_when_a_hook_of_the_shell_tells_the
     done = subprocess.run(words, input=b"22/tcp open ssh\n", cwd=tmp_path, capture_output=True, check=False, env=env)
     assert done.returncode == 0 and done.stdout.startswith(b"22/tcp open ssh\n")
     assert shown(tmp_path / "shot.svg") == ["nmap -sV host | grep open", "❯ nmap -sV host | grep open", "22/tcp open ssh"]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the shells of this test are not the ones of Windows")
+@pytest.mark.parametrize("name", ["zsh", "bash"])
+def test_with_the_hook_of_a_shell_the_command_before_the_pipe_is_drawn_and_keeps_its_colors(tmp_path, name):
+    if shutil.which(name) is None:
+        pytest.skip(f"{name} is not installed")
+    (tmp_path / "bin").mkdir()
+    # the pyclishot of the tests, and a tool that has colors in a terminal only, unless it is asked for them as many programs are
+    (tmp_path / "bin/pyclishot").write_text(f'#!/bin/sh\nexec "{sys.executable}" -m pyclishot "$@"\n')
+    (tmp_path / "bin/tool").write_text('#!/bin/sh\nif [ -n "$FORCE_COLOR" ]; then printf "\\033[31mred\\033[0m\\n"; else echo plain; fi\n')
+    for program in ("pyclishot", "tool"):
+        (tmp_path / "bin" / program).chmod(0o755)
+    hook = subprocess.run([sys.executable, "-m", "pyclishot", "--hook", name], capture_output=True, check=True).stdout
+    (tmp_path / ".zshrc").write_bytes(hook)  # the file that each shell reads when it starts: zsh in the folder of ZDOTDIR
+    words = ["zsh", "-i"] if name == "zsh" else ["bash", "--rcfile", ".zshrc", "-i"]
+    env = {**os.environ, "PATH": f"{tmp_path / 'bin'}{os.pathsep}{os.environ['PATH']}", "ZDOTDIR": str(tmp_path), "HISTFILE": str(tmp_path / "history")}
+    env.pop("FORCE_COLOR", None)
+    typed = b"tool | pyclishot -o shot.svg\ntool > after.txt\nexit\n"
+    subprocess.run(words, input=typed, cwd=tmp_path, env=env, capture_output=True, check=False)
+    assert shown(tmp_path / "shot.svg") == ["tool", "❯ tool", "red"]
+    assert f'<tspan fill="{DARK.shade(RED)}">red</tspan>' in (tmp_path / "shot.svg").read_text(encoding="utf-8")
+    assert (tmp_path / "after.txt").read_text() == "plain\n"  # the colors were asked for the line of the pipe only
 
 
 def test_a_dash_in_the_place_of_a_saved_output_draws_what_is_piped_under_its_command(tmp_path):
