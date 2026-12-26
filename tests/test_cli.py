@@ -2067,6 +2067,24 @@ def test_each_command_of_a_line_that_is_piped_is_drawn_with_its_own_output(tmp_p
     assert shown(tmp_path / "shot.svg") == [titles[0], "❯ nmap one", "22/tcp open", *titles[1:], "❯ nmap two", "80/tcp open"]
 
 
+THREE_COMMANDS = "{ nmap one; _pyclishot_cut; git checkout fix; _pyclishot_cut; nmap two } | pyclishot"
+
+
+@pytest.mark.parametrize(("options", "titles"), [([], ["nmap one"]), (["-t", "before", "-t", "after"], ["before", "after"])])
+def test_a_command_of_a_line_that_is_piped_is_hidden_with_what_it_prints(tmp_path, options, titles):
+    words = [sys.executable, "-m", "pyclishot", "-o", "shot.svg", "--hidden", "2", *options]
+    piped = b"22/tcp open\n" + cli.CUT + b"Switched to branch 'fix'\n" + cli.CUT + b"80/tcp open\n"
+    done = subprocess.run(words, input=piped, cwd=tmp_path, capture_output=True, check=False, env={**os.environ, "PYCLISHOT_LINE": THREE_COMMANDS})
+    assert done.returncode == 0, done.stderr
+    assert shown(tmp_path / "shot.svg") == [titles[0], "❯ nmap one", "22/tcp open", *titles[1:], "❯ nmap two", "80/tcp open"]
+
+
+def test_the_titles_of_a_line_that_is_piped_are_for_the_commands_that_are_not_hidden(tmp_path):
+    words = [sys.executable, "-m", "pyclishot", "-o", "shot.svg", "--hidden", "2", "-t", "one", "-t", "two", "-t", "three"]
+    done = subprocess.run(words, input=b"", cwd=tmp_path, capture_output=True, check=False, env={**os.environ, "PYCLISHOT_LINE": THREE_COMMANDS})
+    assert done.returncode == 2 and b"for each command that is piped and not hidden (3 for 2)" in done.stderr and not list(tmp_path.iterdir())
+
+
 @pytest.mark.parametrize(("line", "count"), [(TWO_COMMANDS, 2), ("nmap one | pyclishot", 1)])
 def test_the_commands_of_a_line_that_is_piped_have_a_title_each_or_one_at_most(tmp_path, line, count):
     given = ["-t", "first", "-t", "second", "-t", "third"]

@@ -234,7 +234,8 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="N[,N...]",
         help="run the commands that have these numbers, but do not draw them: neither the command nor what it prints. The commands are counted from 1 "
         "in the order in which they are given, over all the windows: --hidden 2,4 hides the second one and the fourth one. "
-        "For a command that only prepares what the next one shows, a git checkout between two runs for example (repeatable)",
+        "For a command that only prepares what the next one shows, a git checkout between two runs for example. "
+        "A command that is piped to pyclishot is hidden too, with what it prints: a; git checkout b; a | pyclishot --hidden 2 (repeatable)",
     )
     p.add_argument(
         "--cols",
@@ -703,20 +704,29 @@ def draw(argv: Sequence[str] | None) -> None:
             )
         groups.append(group)
     nothing = "give a command, or a file of commands with -f, or pipe the output of a command to pyclishot"
+    hidden = {number for given in args.hidden for number in given}  # the commands that run and are not drawn, counted from 1 in that order
     if not any(groups):
         if os.isatty(0):
             parser.error(nothing)
         # without a command, what is piped is drawn alone: the commands that the hook of the shell tells are in one window,
         # as the commands of a command line are, unless a -t for each of them opens a window for each
-        groups = [[(command, STDIN, "") for command in typed_before_the_pipe()]]
+        typed = [(command, STDIN, "") for command in typed_before_the_pipe()]
+        groups = [typed]
         if len(args.title) > 1:
-            if len(args.title) != len(groups[0]):
+            count = sum(number not in hidden for number in range(1, len(typed) + 1))
+            if len(args.title) != count:
                 parser.error(
-                    f"there is not a title of -t for each command that is piped ({len(args.title)} for {len(groups[0])}): give a -t "
-                    "for each command, and each one has a window, or one -t at most, and they are in one window. "
+                    f"there is not a title of -t for each command that is piped{' and not hidden' if hidden else ''} ({len(args.title)} for {count}): "
+                    "give a -t for each command, and each one has a window, or one -t at most, and they are in one window. "
                     'The hook of zsh (see --hook) tells the commands of "a; b | pyclishot" apart'
                 )
-            groups = [[block] for block in groups[0]]
+            groups = [[]]
+            for number, block in enumerate(typed, 1):  # a command that is hidden is counted in the window of the next one that is drawn
+                groups[-1].append(block)
+                if number not in hidden:
+                    groups.append([])
+            after = groups.pop()
+            groups[-1] += after  # or in the last window
     elif len(args.title) > 1 and not all(groups):
         parser.error(
             f"the window {args.title[[bool(group) for group in groups].index(False)]!r} has no command: the first -t gives its title "
@@ -724,12 +734,11 @@ def draw(argv: Sequence[str] | None) -> None:
         )
     blocks = [block for group in groups for block in group]
     window_of = [window for window, group in enumerate(groups) for _ in group]  # the window of each command, in the order in which they run
-    hidden = {number for given in args.hidden for number in given}  # the commands that run and are not drawn, counted from 1 in that order
     if hidden and max(hidden) > len(blocks):
         parser.error(f"--hidden {max(hidden)}: there is no command {max(hidden)}, the last one is the command {len(blocks)}")
     for number in sorted(hidden):
         command, path, _ = blocks[number - 1]
-        if path is not None:
+        if path not in (None, STDIN):  # a command that is piped has run
             parser.error(f"--hidden {number} hides {command!r}, and @{path} holds its output: this command would not run, and would not be drawn")
     drawn = {window for number, window in enumerate(window_of, 1) if number not in hidden}  # the windows that draw a command
     for window in range(len(groups)):
