@@ -35,6 +35,14 @@ LINE = "PYCLISHOT_LINE"  # the variable in which a hook of the shell tells the l
 # only, asks the programs to keep their colors, which they leave out in a pipe. Once the line has run, it takes that request back.
 # zsh gives the line to a function of its own for that. bash has none: its trap runs before each command, so the line is read
 # from the history, once per line that is typed. shortcut: bash keeps one DEBUG trap, this one replaces another that is set before it.
+# In "a; b | pyclishot" the shell pipes b alone. The hook of zsh writes that line again when Enter is pressed, as
+# "{ a; _pyclishot_cut; b } | pyclishot": every command is piped, with CUT between two of them, and each one is drawn with its output.
+# The line is written again once zsh has drawn it for the last time, and the history is given the line that was typed: the one that
+# runs is seen nowhere.
+# shortcut: only where ; is between plain commands, a line with a loop, braces or parentheses is left as it is; and not in bash,
+# which has no way to write a line again before it runs.
+CUT = b"\x1b]7777;pyclishot\x07"  # a terminal draws nothing for it
+JOINT = "; _pyclishot_cut; "  # what the line of the hook holds where the pipe holds CUT
 HOOKS = {
     "zsh": r"""autoload -Uz add-zsh-hook
 _pyclishot_line() {
@@ -48,9 +56,36 @@ _pyclishot_line() {
         fi
     fi
 }
-_pyclishot_done() { [[ -n $_pyclishot_colors ]] && unset FORCE_COLOR CLICOLOR_FORCE _pyclishot_colors }
+_pyclishot_done() {
+    [[ -n $_pyclishot_colors ]] && unset FORCE_COLOR CLICOLOR_FORCE _pyclishot_colors
+    if [[ -n $_pyclishot_typed ]]; then
+        # the history keeps the line as it was typed, unless it is one that the shell does not keep
+        [[ -o histignorespace && $_pyclishot_typed == ' '* ]] || print -sr -- $_pyclishot_typed
+        unset _pyclishot_typed
+    fi
+}
 add-zsh-hook preexec _pyclishot_line
 add-zsh-hook precmd _pyclishot_done
+_pyclishot_cut() { print -n '\e]7777;pyclishot\a' }
+_pyclishot_split() {
+    emulate -L zsh
+    local -a words=("${(z)BUFFER}")
+    local -i bar=${words[(I)(\||\|&)]} last=${words[(Ie);]}
+    local name=$words[bar+1] line= word
+    [[ ${aliases[$name]:-$name} == *pyclishot* && $BUFFER != *$'\n'* ]] || return
+    # a ; before the pipe, and none that a loop, a function or a group of commands holds
+    (( last && last < bar )) && [[ -z ${words:*reswords} && -z ${(M)words:#[()]} ]] || return
+    for word in "${(@)words[1,bar-1]}"; do
+        [[ $word == ';' ]] && line+='; _pyclishot_cut;' || line+=" $word"
+    done
+    typeset -g _pyclishot_typed=$BUFFER
+    zle -I  # the line is drawn for the last time here, as it was typed: what runs is not shown
+    BUFFER="{$line } ${words[bar,-1]}"
+}
+_pyclishot_unsaved() { [[ -z $_pyclishot_typed ]] }
+add-zsh-hook zshaddhistory _pyclishot_unsaved
+zle -N _pyclishot_split
+autoload -Uz add-zle-hook-widget && add-zle-hook-widget line-finish _pyclishot_split
 """,
     "bash": r"""_pyclishot_line() {
     [[ -n $_pyclishot_seen || -n $COMP_LINE ]] && return
@@ -158,7 +193,8 @@ def build_parser() -> argparse.ArgumentParser:
         choices=list(HOOKS),
         metavar="SHELL",
         help=f'print what {" or ".join(HOOKS)} has to run so that "command | pyclishot" draws the command too, with its colors, and stop. '
-        'Add eval "$(pyclishot --hook zsh)" to your ~/.zshrc, or eval "$(pyclishot --hook bash)" to your ~/.bashrc',
+        'Add eval "$(pyclishot --hook zsh)" to your ~/.zshrc, or eval "$(pyclishot --hook bash)" to your ~/.bashrc. '
+        'With the one of zsh, "a; b | pyclishot" pipes the two commands, and draws each one with its output',
     )
     p.add_argument(
         "-f",
@@ -176,7 +212,7 @@ def build_parser() -> argparse.ArgumentParser:
         default=[],
         help='window title, e.g. "git - log": the part after " - " is cyan (default: the first command, or the title that the terminal of --theme has). '
         "Given again, it opens another window under the first one, with this title and the commands that follow it: "
-        "all the windows are in one picture",
+        "all the windows are in one picture. With commands that are piped and the hook of zsh, a -t for each one gives each a window: a; b | pyclishot -t A -t B",
     )
     p.add_argument(
         "-H",
@@ -267,7 +303,8 @@ def build_parser() -> argparse.ArgumentParser:
         help="a command, run by your shell and drawn with what it prints. To draw an output that you saved in a file, without running the command, "
         'write @FILE after the command: "nmap -sV host" @scan.txt. @- is what is piped to pyclishot: it is shown while it comes, and drawn. '
         "With no command at all, what is piped is drawn: nmap -sV host | pyclishot. The command is drawn before it where a hook of your shell "
-        f"gives its line in {LINE} (see --hook), and else the output is alone, with no prompt",
+        f"gives its line in {LINE} (see --hook), and else the output is alone, with no prompt. With the hook of zsh, "
+        '"a; b | pyclishot" draws the two commands, each with its output: in one window, or with a -t for each, in a window each',
     )
     return p
 
@@ -366,24 +403,40 @@ def warn(line: str) -> None:
 
 
 def piped() -> bytes:
-    """What is piped to pyclishot, up to its end. It is shown while it comes: the command before the pipe still prints for the person who watches."""
+    """What is piped to pyclishot, up to its end. It is shown while it comes: the command before the pipe still prints for the person who watches.
+
+    CUT is kept in what is returned, and not shown.
+    """
     data = bytearray()
     with contextlib.suppress(OSError):  # an input that was closed when pyclishot started holds nothing
         while chunk := os.read(0, 65536):
-            show(chunk)
+            show(chunk.replace(CUT, b""))  # shortcut: a CUT that two chunks share is shown, a terminal draws nothing for it
             data += chunk
     return bytes(data)
 
 
-def typed_before_the_pipe() -> str | None:
-    """The command that is piped to pyclishot, as it was typed: what the line that the shell runs holds before its last pipe, to pyclishot.
+def cut(data: bytes, count: int) -> list[bytes]:
+    """What is piped, in `count` parts at most: the output of each command, where the hook wrote CUT between two of them."""
+    parts = data.split(CUT)
+    return [*parts[: count - 1], b"".join(parts[count - 1 :])]  # what nobody waits for stays with the last output
 
-    None where no hook of the shell tells that line, or where it is not the line of this pipe: the one of a script that runs pyclishot, for example.
-    The pipe is to pyclishot when the name after it holds pyclishot. The hook resolves the aliases of the shell, which are not known here:
-    for a pipe to an alias of pyclishot, whatever its name, it gives the line with pyclishot after its last pipe.
+
+def typed_before_the_pipe() -> list[str | None]:
+    """The commands that are piped to pyclishot, as they were typed: what the line that the shell runs holds before its last pipe, to pyclishot.
+
+    One command, unless the hook of zsh wrote the line again to pipe several: it then holds JOINT between two of them, in braces.
+    The command is None where no hook of the shell tells that line, or where it is not the line of this pipe: the one of a script
+    that runs pyclishot, for example. The pipe is to pyclishot when the name after it holds pyclishot. The hook resolves the aliases
+    of the shell, which are not known here: for a pipe to an alias of pyclishot, whatever its name, it gives the line with pyclishot
+    after its last pipe.
     """
     command, bar, rest = os.environ.get(LINE, "").rpartition("|")
-    return command.strip() or None if bar and "pyclishot" in (rest.lstrip("&").split() or [""])[0] else None
+    if not bar or "pyclishot" not in (rest.lstrip("&").split() or [""])[0]:
+        return [None]
+    command = command.strip()
+    if command.startswith("{ ") and command.endswith(" }") and JOINT in command:
+        return list(command[2:-2].split(JOINT))
+    return [command or None]
 
 
 def clipboard() -> list[str]:
@@ -648,17 +701,27 @@ def draw(argv: Sequence[str] | None) -> None:
                 f"-f {part.file[0]} and {part.blocks[0]!r} do not go together{where}: "
                 "a window has its commands in files of -f or on the command line, not in both"
             )
-        if not group and len(args.title) > 1:
-            parser.error(
-                f"the window {args.title[number]!r} has no command: the first -t gives its title to the first window, "
-                "and each -t after it opens another window, with the commands that follow it"
-            )
         groups.append(group)
     nothing = "give a command, or a file of commands with -f, or pipe the output of a command to pyclishot"
     if not any(groups):
         if os.isatty(0):
             parser.error(nothing)
-        groups = [[(typed_before_the_pipe(), STDIN, "")]]  # without a command, what is piped is drawn alone
+        # without a command, what is piped is drawn alone: the commands that the hook of the shell tells are in one window,
+        # as the commands of a command line are, unless a -t for each of them opens a window for each
+        groups = [[(command, STDIN, "") for command in typed_before_the_pipe()]]
+        if len(args.title) > 1:
+            if len(args.title) != len(groups[0]):
+                parser.error(
+                    f"there is not a title of -t for each command that is piped ({len(args.title)} for {len(groups[0])}): give a -t "
+                    "for each command, and each one has a window, or one -t at most, and they are in one window. "
+                    'The hook of zsh (see --hook) tells the commands of "a; b | pyclishot" apart'
+                )
+            groups = [[block] for block in groups[0]]
+    elif len(args.title) > 1 and not all(groups):
+        parser.error(
+            f"the window {args.title[[bool(group) for group in groups].index(False)]!r} has no command: the first -t gives its title "
+            "to the first window, and each -t after it opens another window, with the commands that follow it"
+        )
     blocks = [block for group in groups for block in group]
     window_of = [window for window, group in enumerate(groups) for _ in group]  # the window of each command, in the order in which they run
     hidden = {number for given in args.hidden for number in given}  # the commands that run and are not drawn, counted from 1 in that order
@@ -715,10 +778,13 @@ def draw(argv: Sequence[str] | None) -> None:
         except Untold as e:
             fail(f"{e}: give the name of the branch, --git-branch-custom NAME")
     outputs: list[str | None] = []
+    parts = None  # what is piped, read once: an output for each command that waits for one
     for command, path, where in blocks:
         try:
+            if path == STDIN:
+                parts = parts or iter(cut(piped(), sum(path == STDIN for _, path, _ in blocks)))
             # bytes: text mode would turn the carriage returns into line feeds
-            outputs.append(None if path is None else saved(piped() if path == STDIN else Path(path).read_bytes()))
+            outputs.append(None if path is None else saved(next(parts, b"") if path == STDIN else Path(path).read_bytes()))
         except OSError as e:
             fail(f"{where}cannot read {path}: {e.strerror}")
         if command is None and not outputs[-1]:  # nothing was piped: pyclishot was started alone
@@ -752,16 +818,16 @@ def draw(argv: Sequence[str] | None) -> None:
 
     first, *others = windows(shown, args.highlight, cols, args.head, args.tail, widest, theme)
     # by default the title of the terminal that the theme looks like, or the first command that is drawn, on one line: it is cut to the width of the window
-    title = args.title[0] if args.title else theme.style.title or " ".join((shown[0][0][0] or "").split())
+    titles = args.title or [theme.style.title or " ".join((held[0][0] or "").split()) for held in shown]
     svg, width, height = build_svg(
         first,
-        title,
+        titles[0],
         fit=not args.title,
         theme=theme,
         background=args.background,
         social=args.social,
         title_bar=args.topbar,
-        below=list(zip(others, args.title[1:], strict=True)),
+        below=list(zip(others, titles[1:], strict=True)),
     )
     if svg_path is not None:
         try:

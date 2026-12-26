@@ -1,5 +1,6 @@
 """The command line, end to end."""
 
+import contextlib
 import importlib.util
 import json
 import os
@@ -2048,6 +2049,69 @@ def test_with_the_hook_of_a_shell_the_command_before_the_pipe_is_drawn_and_keeps
     assert shown(tmp_path / "shot.svg") == ["tool", "❯ tool", "red"]
     assert f'<tspan fill="{DARK.shade(RED)}">red</tspan>' in (tmp_path / "shot.svg").read_text(encoding="utf-8")
     assert (tmp_path / "after.txt").read_text() == "plain\n"  # the colors were asked for the line of the pipe only
+
+
+TWO_COMMANDS = "{ nmap one; _pyclishot_cut; nmap two } | pyclishot"  # "nmap one; nmap two | pyclishot", as the hook of zsh writes it again
+
+
+@pytest.mark.parametrize(
+    ("options", "titles"),
+    # one window, with the first command as its title or with the title that is given, unless each command has a title: a window each
+    [([], ["nmap one"]), (["--light"], ["nmap one"]), (["-t", "both"], ["both"]), (["-t", "first", "-t", "second"], ["first", "second"])],
+)
+def test_each_command_of_a_line_that_is_piped_is_drawn_with_its_own_output(tmp_path, options, titles):
+    words = [sys.executable, "-m", "pyclishot", "-o", "shot.svg", *options]
+    env = {**os.environ, "PYCLISHOT_LINE": TWO_COMMANDS}
+    done = subprocess.run(words, input=b"22/tcp open\n" + cli.CUT + b"80/tcp open\n", cwd=tmp_path, capture_output=True, check=False, env=env)
+    assert done.returncode == 0 and done.stdout.startswith(b"22/tcp open\n80/tcp open\n")  # what cuts the outputs is not shown
+    assert shown(tmp_path / "shot.svg") == [titles[0], "❯ nmap one", "22/tcp open", *titles[1:], "❯ nmap two", "80/tcp open"]
+
+
+@pytest.mark.parametrize(("line", "count"), [(TWO_COMMANDS, 2), ("nmap one | pyclishot", 1)])
+def test_the_commands_of_a_line_that_is_piped_have_a_title_each_or_one_at_most(tmp_path, line, count):
+    given = ["-t", "first", "-t", "second", "-t", "third"]
+    done = subprocess.run(
+        [sys.executable, "-m", "pyclishot", "-o", "shot.svg", *given],
+        input=b"22/tcp open\n",
+        cwd=tmp_path,
+        capture_output=True,
+        check=False,
+        env={**os.environ, "PYCLISHOT_LINE": line},
+    )
+    assert done.returncode == 2 and f"there is not a title of -t for each command that is piped (3 for {count})".encode() in done.stderr
+    assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.skipif(cli.pty is None or shutil.which("zsh") is None, reason="zsh is not installed")
+def test_with_the_hook_of_zsh_each_command_of_a_line_that_is_piped_has_a_window(tmp_path):
+    (tmp_path / "bin").mkdir()
+    (tmp_path / "bin/pyclishot").write_text(f'#!/bin/sh\nexec "{sys.executable}" -m pyclishot "$@"\n')
+    (tmp_path / "bin/pyclishot").chmod(0o755)
+    hook = subprocess.run([sys.executable, "-m", "pyclishot", "--hook", "zsh"], capture_output=True, check=True).stdout
+    (tmp_path / ".zshrc").write_bytes(hook)
+    env = {**os.environ, "PATH": f"{tmp_path / 'bin'}{os.pathsep}{os.environ['PATH']}", "ZDOTDIR": str(tmp_path), "HISTFILE": str(tmp_path / "history")}
+    typed = [
+        "alias shot='pyclishot -t first -t second -o'",
+        "echo 'one;'; echo two | grep t | shot two.svg",  # through an alias, and the ; of a text is not the end of a command
+        "fc -ln -1 > history.txt",  # the line that the history holds before this one
+        "for n in 1 2; do echo $n; done | pyclishot -o loop.svg",  # a line that is left as it is: the ; of a loop is not between two commands
+        "exit",
+    ]
+    process, terminal = cli.pty.fork()  # zsh writes a line again where it is typed: in a terminal
+    if process == 0:
+        os.chdir(tmp_path)
+        os.execvpe("zsh", ["zsh", "-i"], env)
+    os.write(terminal, "".join(f"{line}\r" for line in typed).encode())
+    screen = b""
+    with contextlib.suppress(OSError):  # the end of the terminal, where it is an error
+        while chunk := os.read(terminal, 65536):
+            screen += chunk
+    os.waitpid(process, 0)
+    assert shown(tmp_path / "two.svg") == ["first", "❯ echo 'one;'", "one;", "second", "❯ echo two | grep t", "two"]
+    assert shown(tmp_path / "loop.svg")[1:] == ["❯ for n in 1 2; do echo $n; done", "1", "2"]
+    # the line that runs in the place of the one that was typed is not shown, and the history does not keep it
+    assert b"_pyclishot_cut" not in screen and b"shot two.svg" in screen
+    assert (tmp_path / "history.txt").read_text() == "echo 'one;'; echo two | grep t | shot two.svg\n"
 
 
 def test_a_dash_in_the_place_of_a_saved_output_draws_what_is_piped_under_its_command(tmp_path):
